@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider, type Subtitle, type SourceType } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -63,7 +64,7 @@ export class Fmovies4U extends BaseProvider {
                     ? `/api/movie/${media.tmdbId}`
                     : `/api/tv/${media.tmdbId}/${params.season}/${params.episode}`;
 
-            const request = await fetch(
+            const request = await providerFetch(
                 `${this.BASE_URL}${path}?_cb=${Date.now()}`,
                 {
                     headers: {
@@ -228,7 +229,7 @@ export class Fmovies4U extends BaseProvider {
      */
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

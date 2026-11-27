@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 // decryptor.ts
 // calls enc-dec.app to decrypt videasy's encrypted blob.
 // the blob is plain text hex returned directly from api.videasy.net.
@@ -45,7 +46,7 @@ export async function decryptResponse(
     );
 
     try {
-        const res = await fetch(DEC_API, {
+        const res = await providerFetch(DEC_API, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ text: blob, id: tmdbId }),

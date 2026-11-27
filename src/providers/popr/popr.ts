@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -68,7 +69,7 @@ export class PoprProvider extends BaseProvider {
         serverName: string
     ): Promise<{ isValid: boolean; type: SourceType }> {
         try {
-            const res = await fetch(url, {
+            const res = await providerFetch(url, {
                 headers: { ...this.HEADERS, ...headers },
                 signal: AbortSignal.timeout(5000),
                 redirect: 'follow'
@@ -146,7 +147,7 @@ export class PoprProvider extends BaseProvider {
         };
 
         const requests = servers.map((server) =>
-            fetch(buildUrl(server), {
+            providerFetch(buildUrl(server), {
                 headers: this.HEADERS
             }).then(async (res) => {
                 if (res.status !== 200) return null;
@@ -246,7 +247,7 @@ export class PoprProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

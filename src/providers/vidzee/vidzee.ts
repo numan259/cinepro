@@ -1,12 +1,28 @@
-import { BaseProvider, type Subtitle, type SourceType } from '@omss/framework';
-import type {
-    ProviderCapabilities,
-    ProviderMediaObject,
-    ProviderResult,
-    Source
+import { providerFetch } from '../../providerFetch.js';
+import { languageMetadata } from '../../languages.js';
+import {
+    BaseProvider,
+    type ProviderMediaObject,
+    type ProviderResult,
+    type ProviderCapabilities,
+    type Subtitle
 } from '@omss/framework';
-import type { StreamResponse } from './vidzee.types.js';
-import { decrypt, deriveKey } from './decrypt.js';
+import { decodeStreamResponse } from './decrypt.js';
+
+function httpUrl(value: unknown): string | undefined {
+    if (typeof value !== 'string') return;
+    try {
+        const url = new URL(value);
+        if (
+            ['http:', 'https:'].includes(url.protocol) &&
+            !url.username &&
+            !url.password
+        )
+            return url.href;
+    } catch {
+        /* Invalid upstream entry. */
+    }
+}
 
 export class VidZeeProvider extends BaseProvider {
     readonly id = 'vidzee';
@@ -15,213 +31,110 @@ export class VidZeeProvider extends BaseProvider {
     readonly BASE_URL = 'https://core.vidzee.wtf';
     readonly PLAYER_URL = 'https://player.vidzee.wtf';
     readonly HEADERS = {
-        'User-Agent':
-            'Mozilla/5.0 (X11; Ubuntu; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.7051.98 Safari/537.36',
-        Accept: 'application/json, text/javascript, */*; q=0.01',
-        'Accept-Language': 'en-US,en;q=0.9',
-        Referer: this.PLAYER_URL,
+        Accept: 'application/json',
+        Referer: this.PLAYER_URL + '/',
         Origin: this.PLAYER_URL
     };
-
     readonly capabilities: ProviderCapabilities = {
         supportedContentTypes: ['movies', 'tv']
     };
 
-    /**
-     * Fetch movie sources
-     */
     async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return this.getSources(media, { type: 'movie' });
+        return this.getSources(media);
     }
-
-    /**
-     * Fetch TV episode sources
-     */
     async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return this.getSources(media, {
-            type: 'tv',
-            season: media.s?.toString(),
-            episode: media.e?.toString()
-        });
+        return this.getSources(media);
     }
 
-    /**
-     * Main scraping logic - Parallel servers + FULL parallel decryption
-     */
     private async getSources(
-        media: ProviderMediaObject,
-        params: { type: 'movie' | 'tv'; season?: string; episode?: string }
+        media: ProviderMediaObject
     ): Promise<ProviderResult> {
+        const path =
+            media.type === 'tv'
+                ? `tv/${media.tmdbId}/${media.s}/${media.e}`
+                : `movie/${media.tmdbId}`;
+        const signal = AbortSignal.timeout(6500);
         try {
-            const tmdbId = media.tmdbId;
-
-            const decKey = await this.fetchDecryptionKey();
-            if (!decKey) {
-                return this.emptyResult(
-                    'Failed to fetch decryption key',
-                    media
+            const [response, subtitleData] = await Promise.all([
+                providerFetch(`${this.BASE_URL}/streams/${path}?s=peak&e=1`, {
+                    headers: this.HEADERS,
+                    signal
+                }),
+                providerFetch(`${this.BASE_URL}/subs/${path}`, {
+                    headers: this.HEADERS,
+                    signal: AbortSignal.any([signal, AbortSignal.timeout(2500)])
+                })
+                    .then(async (r) => (r.ok ? await r.json() : []))
+                    .catch(() => [])
+            ]);
+            if (!response.ok)
+                return this.empty(
+                    `Stream API returned HTTP ${response.status}`
                 );
-            }
-
-            const serverPromises = Array.from({ length: 14 }, (_, serverId) =>
-                this.fetchServer(tmdbId, serverId, params)
-            );
-
-            const results = await Promise.allSettled(serverPromises);
-            const successfulResponses: StreamResponse[] = [];
-
-            for (const result of results) {
-                if (result.status === 'fulfilled' && result.value) {
-                    successfulResponses.push(result.value);
-                }
-            }
-
-            if (successfulResponses.length === 0) {
-                return this.emptyResult('No working servers', media);
-            }
-
-            const decryptPromises = successfulResponses.map((response) =>
-                Promise.all(
-                    response.url.map((u) => decrypt(u.link, decKey))
-                ).then((decryptedLinks) => ({
-                    response,
-                    decryptedLinks
-                }))
-            );
-            const decryptionResults = await Promise.all(decryptPromises);
-
-            const allDecryptedLinks: string[] = [];
-            const allSubtitles = new Map<string, Subtitle>();
-
-            for (const { response, decryptedLinks } of decryptionResults) {
-                allDecryptedLinks.push(...decryptedLinks);
-
-                for (const track of response.tracks) {
-                    if (track.url && track.lang) {
-                        const proxySubUrl = this.createProxyUrl(
-                            track.url,
-                            this.HEADERS
-                        );
-                        const subKey = `${track.lang}_${response.serverInfo.number}`;
-
-                        if (!allSubtitles.has(subKey)) {
-                            allSubtitles.set(subKey, {
-                                url: proxySubUrl,
-                                label: track.lang.replace(/\d+/g, '').trim(),
-                                format: 'vtt'
-                            });
-                        }
-                    }
-                }
-            }
-
-            const uniqueLinks = [...new Set(allDecryptedLinks)].filter(
-                (link) => link && link.startsWith('http')
-            );
-
-            const sources: Source[] = uniqueLinks.map((link) => ({
-                url: this.createProxyUrl(
-                    link,
-                    link.includes('fast33lane')
-                        ? {
-                              referer: 'https://rapidairmax.site/',
-                              origin: 'https://rapidairmax.site'
+            const envelope = (await response.json()) as { c?: string };
+            const decoded =
+                typeof envelope.c === 'string'
+                    ? decodeStreamResponse(envelope.c)
+                    : envelope;
+            if (!decoded || typeof decoded !== 'object')
+                return this.empty('Invalid stream response');
+            const stream = decoded as {
+                url?: unknown;
+                language?: unknown;
+                headers?: Record<string, string>;
+            };
+            const url = httpUrl(stream.url);
+            if (!url) return this.empty('No playable stream returned');
+            const subtitles: Subtitle[] = Array.isArray(subtitleData)
+                ? subtitleData.slice(0, 200).flatMap((entry) => {
+                      const file = httpUrl(entry?.file ?? entry?.url);
+                      if (!file || !/\.(vtt|srt)(?:\?|$)/i.test(file))
+                          return [];
+                      return [
+                          {
+                              url: this.createProxyUrl(file),
+                              label:
+                                  typeof entry.label === 'string'
+                                      ? entry.label
+                                      : 'Unknown',
+                              format: new URL(file).pathname.endsWith('.srt')
+                                  ? ('srt' as const)
+                                  : ('vtt' as const)
                           }
-                        : link.includes('serversicuro.cc')
-                          ? {}
-                          : {
-                                ...this.HEADERS,
-                                Referer: `${this.BASE_URL}/`
-                            }
-                ),
-                type: 'hls' as SourceType,
-                quality: this.inferQuality(link),
-                audioTracks: [
-                    link.includes('phim1280.tv')
-                        ? {
-                              language: 'vie',
-                              label: 'Vietnamese'
-                          }
-                        : {
-                              language: 'eng',
-                              label: 'English'
-                          }
-                ],
-                provider: {
-                    id: this.id,
-                    name: this.name
-                }
-            }));
-
+                      ];
+                  })
+                : [];
+            const language =
+                typeof stream.language === 'string' &&
+                !['Auto', 'Original'].includes(stream.language)
+                    ? stream.language
+                    : undefined;
             return {
-                sources,
-                subtitles: Array.from(allSubtitles.values()),
+                sources: [
+                    {
+                        url: this.createProxyUrl(url, {
+                            ...this.HEADERS,
+                            ...stream.headers
+                        }),
+                        type: /\.mp4(?:\?|$)/i.test(url) ? 'mp4' : 'hls',
+                        quality: 'Auto',
+                        ...languageMetadata({
+                            audio: language ? [language] : []
+                        }),
+                        audioTracks: language
+                            ? [{ language, label: language }]
+                            : [],
+                        provider: { id: this.id, name: this.name }
+                    }
+                ],
+                subtitles,
                 diagnostics: []
             };
-        } catch (error) {
-            return this.emptyResult(
-                error instanceof Error ? error.message : 'Unknown error',
-                media
-            );
-        }
-    }
-
-    /**
-     * Fetch single server response
-     */
-    private async fetchServer(
-        tmdbId: string,
-        serverId: number,
-        params: { type: 'movie' | 'tv'; season?: string; episode?: string }
-    ): Promise<StreamResponse | null> {
-        try {
-            let url =
-                this.PLAYER_URL + `/api/server?id=${tmdbId}&sr=${serverId}`;
-
-            if (params.type === 'tv' && params.season && params.episode) {
-                url += `&ss=${params.season}&ep=${params.episode}`;
-            }
-
-            const response = await fetch(url, {
-                headers: this.HEADERS
-            });
-
-            if (!response.ok) {
-                return null;
-            }
-
-            return (await response.json()) as StreamResponse;
         } catch {
-            return null;
+            return this.empty('Could not resolve the stream');
         }
     }
-
-    private async fetchDecryptionKey(): Promise<string | null> {
-        try {
-            const response = await fetch(`${this.BASE_URL}/api-key`, {
-                headers: this.HEADERS
-            });
-
-            if (response.status === 200) {
-                const data = await response.text();
-                if (data) {
-                    return await deriveKey(data);
-                }
-            }
-
-            return null;
-        } catch {
-            return null;
-        }
-    }
-
-    /**
-     * Return empty result with diagnostic
-     */
-    private emptyResult(
-        message: string,
-        media: ProviderMediaObject
-    ): ProviderResult {
+    private empty(message: string): ProviderResult {
         return {
             sources: [],
             subtitles: [],
@@ -230,22 +143,19 @@ export class VidZeeProvider extends BaseProvider {
                     code: 'PROVIDER_ERROR',
                     message: `${this.name}: ${message}`,
                     field: '',
-                    severity: 'error'
+                    severity: 'warning'
                 }
             ]
         };
     }
-
-    /**
-     * Health check
-     */
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
-                method: 'HEAD',
-                headers: this.HEADERS
-            });
-            return response.status === 200;
+            return (
+                await providerFetch(this.PLAYER_URL, {
+                    method: 'HEAD',
+                    signal: AbortSignal.timeout(5000)
+                })
+            ).ok;
         } catch {
             return false;
         }

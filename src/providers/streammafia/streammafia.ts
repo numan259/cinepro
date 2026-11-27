@@ -1,3 +1,9 @@
+import { providerFetch } from '../../providerFetch.js';
+import {
+    languageMetadata,
+    manifestLanguageMetadata,
+    type LanguageMetadata
+} from '../../languages.js';
 import type {
     ProviderCapabilities,
     ProviderMediaObject,
@@ -43,7 +49,7 @@ export class StreamMafiaProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const res = await fetch(this.BASE_URL, {
+            const res = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });
@@ -102,7 +108,7 @@ export class StreamMafiaProvider extends BaseProvider {
 
     private async getToken(): Promise<string> {
         try {
-            const res = await fetch(`${this.BASE_URL}/api/token`, {
+            const res = await providerFetch(`${this.BASE_URL}/api/token`, {
                 headers: { ...this.HEADERS },
                 referrer: this.BASE_URL + '/'
             });
@@ -116,7 +122,7 @@ export class StreamMafiaProvider extends BaseProvider {
 
     private async getSessionCookie(): Promise<string> {
         try {
-            const res = await fetch(this.BASE_URL + '/api/session', {
+            const res = await providerFetch(this.BASE_URL + '/api/session', {
                 method: 'POST',
                 headers: this.HEADERS,
                 body: null
@@ -137,7 +143,7 @@ export class StreamMafiaProvider extends BaseProvider {
 
     private async fetchPage(url: string): Promise<EncryptedPayload | null> {
         try {
-            const res = await fetch(url, { headers: this.HEADERS });
+            const res = await providerFetch(url, { headers: this.HEADERS });
             if (res.status !== 200) return null;
             return (await res.json()) as EncryptedPayload;
         } catch {
@@ -227,6 +233,20 @@ export class StreamMafiaProvider extends BaseProvider {
                 }),
                 type: 'hls',
                 quality: parsed.quality || 'auto',
+                ...{ subtitleTracksEmbedded: true },
+                ...languageMetadata({
+                    audio: parsed.languages?.audioLanguages?.length
+                        ? parsed.languages.audioLanguages
+                        : [
+                              fallbackAudio.language === 'Auto'
+                                  ? fallbackAudio.label
+                                  : fallbackAudio.language
+                          ],
+                    subtitles: parsed.languages?.subtitleLanguages,
+                    labels: parsed.languages?.audioLanguages?.length
+                        ? []
+                        : [fallbackAudio.label]
+                }),
                 audioTracks:
                     parsed.audioTracks.length > 0
                         ? parsed.audioTracks
@@ -245,6 +265,14 @@ export class StreamMafiaProvider extends BaseProvider {
                 }),
                 type: this.inferSourceType(download.url),
                 quality: this.normalizeQuality(download.quality, 'Auto'),
+                ...languageMetadata({
+                    audio: [
+                        fallbackAudio.language === 'Auto'
+                            ? fallbackAudio.label
+                            : fallbackAudio.language
+                    ],
+                    labels: [fallbackAudio.label]
+                }),
                 audioTracks: [fallbackAudio],
                 provider: {
                     id: this.id,
@@ -273,9 +301,10 @@ export class StreamMafiaProvider extends BaseProvider {
     private async parseHLS(url: string): Promise<{
         quality: string;
         audioTracks: AudioTrack[];
+        languages?: LanguageMetadata;
     }> {
         try {
-            const res = await fetch(url, {
+            const res = await providerFetch(url, {
                 headers: {
                     ...this.HEADERS,
                     Referer: this.BASE_URL + '/'
@@ -287,7 +316,11 @@ export class StreamMafiaProvider extends BaseProvider {
             const audioTracks = this.parseAudioTracks(content);
 
             if (variants.length === 0) {
-                return { quality: 'Auto', audioTracks };
+                return {
+                    quality: 'Auto',
+                    audioTracks,
+                    languages: manifestLanguageMetadata(content)
+                };
             }
 
             const best = variants.reduce((a, b) =>
@@ -296,7 +329,8 @@ export class StreamMafiaProvider extends BaseProvider {
 
             return {
                 quality: best.resolution.toString(),
-                audioTracks
+                audioTracks,
+                languages: manifestLanguageMetadata(content)
             };
         } catch {
             return { quality: 'auto', audioTracks: [] };

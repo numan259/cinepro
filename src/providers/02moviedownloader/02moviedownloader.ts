@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { createDecipheriv, createHash } from 'crypto';
 import type {
     Diagnostic,
@@ -80,7 +81,7 @@ export class MovieDownloader extends BaseProvider {
             'sec-gpc': '1'
         };
 
-        const req = await fetch(this.BASE_URL + '/api/verify-robot', {
+        const req = await providerFetch(this.BASE_URL + '/api/verify-robot', {
             method: 'POST',
             headers
         });
@@ -97,7 +98,7 @@ export class MovieDownloader extends BaseProvider {
      */
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });
@@ -296,7 +297,7 @@ export class MovieDownloader extends BaseProvider {
                     ? '/movie/' + media.tmdbId
                     : '/tv/' + media.tmdbId + media.s + media.e);
 
-            const response = await fetch(url, {
+            const response = await providerFetch(url, {
                 headers: {
                     ...this.HEADERS,
                     accept: 'application/json',

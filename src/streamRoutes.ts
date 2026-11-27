@@ -1,10 +1,16 @@
+import {
+    parseLanguagePreferences,
+    rankSources,
+    type LanguageMetadata,
+    type LanguagePreferences
+} from './languages.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 
 type MovieParams = { id: string };
 type TvParams = { id: string; season: string; episode: string };
 type StreamProxyQuery = { data?: string };
 
-type Source = {
+type Source = LanguageMetadata & {
     url: string;
     type: string;
     quality?: string;
@@ -15,13 +21,17 @@ type SourceResponse = {
     sources?: Source[];
 };
 
-function getCandidateSources(response: SourceResponse): Source[] {
+function getCandidateSources(
+    response: SourceResponse,
+    preferences: LanguagePreferences
+): Source[] {
     const sources = response.sources ?? [];
-    return [...sources].sort((a, b) => {
+    const compatible = [...sources].sort((a, b) => {
         const rank = (source: Source) =>
             source.type === 'mp4' ? 0 : source.type === 'hls' ? 1 : 2;
         return rank(a) - rank(b);
     });
+    return rankSources(compatible, preferences);
 }
 
 function encodeProxyData(
@@ -33,7 +43,7 @@ function encodeProxyData(
     )}`;
 }
 
-function decodeProxyData(data: string): {
+export function decodeProxyData(data: string): {
     url: string;
     headers?: Record<string, string>;
 } {
@@ -154,54 +164,44 @@ async function isPlayableSource(source: Source): Promise<boolean> {
             return true;
         }
 
-        const manifest = await manifestResponse.text();
-        const playlistPath = getFirstPlaylistUrl(manifest);
-        if (!playlistPath) {
-            return false;
+        let manifest = await manifestResponse.text();
+        // A source may start at a media playlist or a master playlist.
+        // Follow bounded playlist levels until we verify an actual segment.
+        for (let depth = 0; depth < 4; depth++) {
+            if (!manifest.trimStart().startsWith('#EXTM3U')) return false;
+            const resourcePath = getFirstPlaylistUrl(manifest);
+            if (!resourcePath) return false;
+            const response = await fetch(
+                `http://localhost:${process.env.PORT ?? 3000}${resourcePath}`,
+                { signal: AbortSignal.timeout(10_000) }
+            );
+            if (!response.ok) return false;
+            const body = Buffer.from(await response.arrayBuffer());
+            const preview = body.subarray(0, 256).toString('utf8').trimStart();
+            if (preview.startsWith('#EXTM3U')) {
+                manifest = body.toString('utf8');
+                continue;
+            }
+            const contentType = response.headers.get('content-type') ?? '';
+            return (
+                /^#EXTINF:/m.test(manifest) &&
+                body.byteLength > 0 &&
+                !/application\/json/i.test(contentType) &&
+                !/^(?:<!doctype|<html|\{|\[)/i.test(preview)
+            );
         }
-
-        const playlistResponse = await fetch(
-            `http://localhost:${process.env.PORT ?? 3000}${playlistPath}`,
-            { signal: AbortSignal.timeout(10_000) }
-        );
-        if (!playlistResponse.ok) {
-            return false;
-        }
-
-        const playlist = await playlistResponse.text();
-        const segmentPath = getFirstPlaylistUrl(playlist);
-        if (!segmentPath) {
-            return false;
-        }
-
-        const segmentResponse = await fetch(
-            `http://localhost:${process.env.PORT ?? 3000}${segmentPath}`,
-            { signal: AbortSignal.timeout(10_000) }
-        );
-        const contentType = segmentResponse.headers.get('content-type') ?? '';
-        const segmentBody = await segmentResponse.arrayBuffer();
-        const preview = Buffer.from(segmentBody)
-            .subarray(0, 256)
-            .toString('utf8')
-            .trimStart();
-        return (
-            segmentResponse.ok &&
-            !(
-                /application\/json/i.test(contentType) ||
-                (/text\/html/i.test(contentType) &&
-                    /^(?:<!doctype|<html)/i.test(preview))
-            ) &&
-            segmentBody.byteLength > 0
-        );
+        return false;
     } catch {
         return false;
     }
 }
 
-function rewriteManifest(
+export function rewriteManifest(
     content: string,
     baseUrl: string,
-    headers?: Record<string, string>
+    headers?: Record<string, string>,
+    resourceUrl: (url: string) => string = (url) =>
+        `/streams/proxy?data=${encodeProxyData(url, headers)}`
 ): string {
     return content
         .split(/\r?\n/)
@@ -212,36 +212,17 @@ function rewriteManifest(
             }
 
             if (trimmed.startsWith('#')) {
-                let rewrittenLine = line;
-                if (
-                    /^#EXT-X-MEDIA:/i.test(trimmed) &&
-                    /TYPE=AUDIO/i.test(trimmed)
-                ) {
-                    const isEnglish =
-                        /LANGUAGE="eng"/i.test(trimmed) ||
-                        /NAME="English"/i.test(trimmed);
-                    rewrittenLine = rewrittenLine
-                        .replace(
-                            /DEFAULT=(?:YES|NO)/i,
-                            `DEFAULT=${isEnglish ? 'YES' : 'NO'}`
-                        )
-                        .replace(
-                            /AUTOSELECT=(?:YES|NO)/i,
-                            `AUTOSELECT=${isEnglish ? 'YES' : 'NO'}`
-                        );
-                }
-
-                return rewrittenLine.replace(
+                return line.replace(
                     /URI="([^"]+)"/gi,
                     (_match, uri: string) => {
                         const resolved = new URL(uri, baseUrl).toString();
-                        return `URI="/streams/proxy?data=${encodeProxyData(resolved, headers)}"`;
+                        return `URI="${resourceUrl(resolved)}"`;
                     }
                 );
             }
 
             const resolved = new URL(trimmed, baseUrl).toString();
-            return `/streams/proxy?data=${encodeProxyData(resolved, headers)}`;
+            return resourceUrl(resolved);
         })
         .join('\n');
 }
@@ -294,30 +275,44 @@ async function proxyStream(
           )
         : Buffer.from(body);
 
-    reply.raw.statusCode = response.status;
-    reply.raw.setHeader('Access-Control-Allow-Origin', '*');
-    reply.raw.setHeader(
+    reply.code(response.status);
+    reply.header(
         'Access-Control-Expose-Headers',
         'Content-Length, Content-Range, Accept-Ranges'
     );
-    reply.raw.setHeader('Content-Type', contentType);
+    reply.header('Content-Type', contentType);
 
     for (const header of ['content-range', 'accept-ranges', 'etag']) {
         const value = response.headers.get(header);
         if (value) {
-            reply.raw.setHeader(header, value);
+            reply.header(header, value);
         }
     }
-    reply.raw.setHeader('content-length', content.byteLength);
+    reply.header('content-length', content.byteLength);
 
-    reply.raw.end(content);
+    reply.send(content);
 }
 
 async function resolveSource(
     app: FastifyInstance,
     path: string,
-    reply: FastifyReply
+    reply: FastifyReply,
+    query: Record<string, unknown> = {}
 ): Promise<void> {
+    let preferences: LanguagePreferences;
+    try {
+        preferences = parseLanguagePreferences(query);
+    } catch (error) {
+        reply.code(400).send({
+            error: {
+                code: 'INVALID_LANGUAGE_PREFERENCE',
+                message: (error as Error).message
+            }
+        });
+        return;
+    }
+    const params = new URLSearchParams(Object.entries(preferences));
+    if (params.size) path += `?${params}`;
     let response = await app.inject({ method: 'GET', url: path });
     const shouldRetryDiscovery =
         response.statusCode >= 500 ||
@@ -336,7 +331,10 @@ async function resolveSource(
         return;
     }
 
-    const candidates = getCandidateSources(response.json<SourceResponse>());
+    const candidates = getCandidateSources(
+        response.json<SourceResponse>(),
+        preferences
+    );
     const checkedSources = await Promise.all(
         candidates.map(async (candidate) => ({
             candidate,
@@ -389,7 +387,8 @@ export function registerStreamRoutes(app: FastifyInstance): void {
             await resolveSource(
                 app,
                 `/v1/movies/${encodeURIComponent(request.params.id)}`,
-                reply
+                reply,
+                request.query as Record<string, unknown>
             );
         }
     );
@@ -401,7 +400,8 @@ export function registerStreamRoutes(app: FastifyInstance): void {
             await resolveSource(
                 app,
                 `/v1/tv/${encodeURIComponent(id)}/seasons/${encodeURIComponent(season)}/episodes/${encodeURIComponent(episode)}`,
-                reply
+                reply,
+                request.query as Record<string, unknown>
             );
         }
     );
@@ -412,7 +412,8 @@ export function registerStreamRoutes(app: FastifyInstance): void {
             await resolveSource(
                 app,
                 `/v1/movies/${encodeURIComponent(request.params.id)}`,
-                reply
+                reply,
+                request.query as Record<string, unknown>
             );
         }
     );

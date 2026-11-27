@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -79,7 +80,7 @@ export class FsharetvProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const res = await fetch(this.BASE_URL, {
+            const res = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });
@@ -90,7 +91,7 @@ export class FsharetvProvider extends BaseProvider {
     }
 
     private async findWatchPath(imdbId: string): Promise<string | null> {
-        const res = await fetch(`${this.BASE_URL}/movie/${imdbId}`, {
+        const res = await providerFetch(`${this.BASE_URL}/movie/${imdbId}`, {
             headers: this.HEADERS
         });
         if (!res.ok) return null;
@@ -100,7 +101,7 @@ export class FsharetvProvider extends BaseProvider {
     }
 
     private async extractSourceId(watchPath: string): Promise<string | null> {
-        const res = await fetch(`${this.BASE_URL}${watchPath}`, {
+        const res = await providerFetch(`${this.BASE_URL}${watchPath}`, {
             headers: this.HEADERS
         });
         if (!res.ok) return null;
@@ -125,7 +126,7 @@ export class FsharetvProvider extends BaseProvider {
 
     private async fetchApi(sourceId: string): Promise<FshareResponse | null> {
         const url = `${this.BASE_URL}/api/file/${sourceId}/source?trailer=${this.TRAILER}&type=watch`;
-        const res = await fetch(url, {
+        const res = await providerFetch(url, {
             headers: { ...this.API_HEADERS, Referer: `${this.BASE_URL}/` }
         });
         if (!res.ok) return null;

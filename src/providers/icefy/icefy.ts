@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -40,7 +41,7 @@ export class IcefyProvider extends BaseProvider {
         try {
             const apiUrl = this.buildApiUrl(media);
 
-            const response = await fetch(apiUrl, {
+            const response = await providerFetch(apiUrl, {
                 headers: this.HEADERS
             });
 
@@ -133,7 +134,7 @@ export class IcefyProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const res = await fetch(this.BASE_URL, {
+            const res = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

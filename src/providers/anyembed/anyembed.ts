@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import type {
     Diagnostic,
     ProviderCapabilities,
@@ -50,7 +51,7 @@ export class AnyEmbed extends BaseProvider {
     }
 
     async getToken(): Promise<string> {
-        const req = await fetch(this.BASE_URL + '/api/v1/session', {
+        const req = await providerFetch(this.BASE_URL + '/api/v1/session', {
             headers: this.HEADERS
         });
         const resp = (await req.json()) as TokenResponse;
@@ -66,7 +67,7 @@ export class AnyEmbed extends BaseProvider {
      */
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });
@@ -107,7 +108,7 @@ export class AnyEmbed extends BaseProvider {
         media: ProviderMediaObject
     ): Promise<AnyEmbedApiResponse> {
         const url = `${this.BASE_URL}/api/v1/stream/${media.tmdbId}`;
-        const response = await fetch(url, {
+        const response = await providerFetch(url, {
             headers: this.HEADERS
         });
         return (await response.json()) as AnyEmbedApiResponse;

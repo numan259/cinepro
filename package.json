@@ -3,9 +3,9 @@
     "version": "1.0.0",
     "type": "module",
     "scripts": {
-        "dev": "tsx watch src/server.ts",
+        "dev": "node scripts/runServer.mjs --dev",
         "build": "tsc",
-        "start": "npm run build && node dist/server.js",
+        "start": "npm run build && node scripts/runServer.mjs",
         "format": "prettier --write src",
         "clean": "npx rimraf dist"
     },

@@ -1,3 +1,4 @@
+import type { LanguageMetadata } from '../../languages.js';
 /**
  * raw source object returned inside the decrypted/plain peachify api response.
  * fields are inconsistent across servers — many are optional or aliased.
@@ -73,6 +74,7 @@ export interface PeachifyApiResponse {
 export interface PeachifyParsedSource {
     url: string;
     dub: string;
+    languageMetadata: LanguageMetadata;
     type: 'hls' | 'mp4';
     quality: number | undefined;
     sizeBytes: number | undefined;

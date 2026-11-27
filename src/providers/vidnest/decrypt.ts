@@ -1,4 +1,36 @@
 import { klikxxiResponse } from './vidnest.types.js';
+import { createDecipheriv, createHash } from 'node:crypto';
+
+/** Current public player envelope; the response nonce derives its decoding key. */
+export function decryptEnvelope(payload: {
+    v?: number;
+    n?: string;
+    d?: string;
+}): unknown {
+    if (
+        payload.v !== 2 ||
+        typeof payload.n !== 'string' ||
+        typeof payload.d !== 'string'
+    )
+        throw new Error('Invalid VidNest envelope');
+    const key = createHash('sha256')
+        .update(`${payload.n}|K3p8vQ2mX9rL5wZ0fN7bG1sH4tJ6dC9_y8S3wM1nQ5pL2`)
+        .digest();
+    const bytes = Buffer.from(payload.d, 'base64url');
+    if (bytes.length < 28) throw new Error('Invalid VidNest ciphertext');
+    const decipher = createDecipheriv(
+        'aes-256-gcm',
+        key,
+        bytes.subarray(0, 12)
+    );
+    decipher.setAuthTag(bytes.subarray(-16));
+    return JSON.parse(
+        Buffer.concat([
+            decipher.update(bytes.subarray(12, -16)),
+            decipher.final()
+        ]).toString('utf8')
+    );
+}
 
 /**
  * Custom alphabet taken from VidNest frontend logic.

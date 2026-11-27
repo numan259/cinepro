@@ -1,0 +1,145 @@
+Task: Enable and verify Niho's existing Cinepro provider discovery on my private computer-hosted server.
+
+Work in: C:\Users\MCS 5591 LATITUDE\netflix
+Cinepro backend reference (read-only): C:\Users\MCS 5591 LATITUDE\core
+
+Intent and constraints
+- My computer is the server. Do not deploy publicly, add a public domain, expose router ports, or switch to a public streaming backend.
+- Enable the existing discovery integration; do not build another provider system.
+- Preserve all existing uncommitted changes in Niho. Inspect repository instructions first.
+- Keep existing playback, profile preferences, manual source switching, recovery, and legacy fallback behavior.
+- Do not print secrets from environment files or commit local environment files.
+
+Verified current state (2026-11-25; recheck before editing)
+- Niho .env contains VITE_CINEPRO_URL=http://100.79.160.87:3000.
+- Neither .env nor .env.local currently defines VITE_CINEPRO_SOURCES_URL or VITE_CINEPRO_LANGUAGE_PARAMS. No development/production-specific environment files were found in this check.
+- src/providers/cinepro.ts already implements optional discovery using VITE_CINEPRO_SOURCES_URL, validates the response, ranks it, and falls back to the legacy master when discovery is unavailable, invalid, empty, or exceeds its 10-second timeout.
+- The player already has a Providers menu, preserves playback position when switching, and has dedicated Audio and Subtitles menus for actual player tracks.
+- capacitor.config.ts already has android.allowMixedContent: true.
+- android/app/src/main/AndroidManifest.xml already has android:usesCleartextTraffic="true" and the INTERNET permission.
+- No Niho files were modified by the Cinepro agent during inspection.
+
+Required configuration
+Ensure these effective values are applied without deleting other environment entries:
+
+VITE_CINEPRO_URL=http://100.79.160.87:3000
+VITE_CINEPRO_SOURCES_URL=http://100.79.160.87:3000/sources
+VITE_CINEPRO_LANGUAGE_PARAMS=false
+
+Check .env.local, mode-specific files, and any environment overrides so the settings actually take effect. Edit the appropriate local env file, rather than hardcoding this machine's IP in application source. Keep .env.example generic.
+
+The final flag affects only legacy master URL parameters. It must remain false for this handoff. The JSON discovery endpoint always receives language preferences, regardless of that flag.
+
+Private connectivity
+- 100.79.160.87:3000 is the existing private-network backend address, not a public deployment.
+- Niho's device must have a route to that private address (for example through the user's existing private network/VPN setup). The computer and Cinepro must remain running.
+- An HTTPS-hosted browser page can block HTTP backend requests. Use the existing private/local frontend setup and existing Android HTTP allowances; do not solve this by publishing anything.
+- Cinepro currently uses CORS_ORIGIN=*. Its new discovery/playback routes also support exact configured web/Capacitor origins if the user later restricts CORS.
+
+Backend contract (already implemented)
+GET http://100.79.160.87:3000/sources
+
+Modern Family test request:
+http://100.79.160.87:3000/sources?mediaType=tv&tmdbId=1421&season=1&episode=1
+
+Language preference example:
+http://100.79.160.87:3000/sources?mediaType=tv&tmdbId=1421&season=1&episode=1&preferredAudioLanguage=tr&preferredSubtitleLanguage=en&languagePriority=audio
+
+Movie example (request format only; availability is not guaranteed):
+http://100.79.160.87:3000/sources?mediaType=movie&tmdbId=550&preferredAudioLanguage=en&preferredSubtitleLanguage=off&languagePriority=balanced
+
+Validation:
+- mediaType: movie or tv.
+- tmdbId: positive integer.
+- TV: season >= 0 and episode >= 1 required; season 0 support depends on providers.
+- Movies: do not send season/episode.
+- Optional preferredAudioLanguage: recognized language name/code/tag. Empty string means default/no audio ranking preference.
+- Optional preferredSubtitleLanguage: recognized language name/code/tag. off disables subtitle ranking preference.
+- Optional languagePriority: audio (default), subtitle, balanced.
+- Malformed/repeated inputs return 400 with an error object.
+
+Success response has exactly one top-level key, sources:
+{
+  "sources": [
+    {
+      "url": "http://100.79.160.87:3000/streams/source/master.m3u8?token=FRESH_OPAQUE_TOKEN",
+      "type": "hls",
+      "provider": "HuraWatch Server 2 (Unitcod)",
+      "quality": "1080"
+    }
+  ]
+}
+
+This response is illustrative; never hardcode its token or a provider result.
+- Required source fields: absolute HTTP(S) url and type hls or mp4.
+- provider is a display-name string. quality is optional.
+- audioLanguages/subtitleLanguages are optional ISO-code arrays for explicitly known tracks. Unknown fields are omitted. Requested preferences are never evidence of availability.
+- Subtitle metadata is advertised only for identified embedded HLS renditions, not unsupported external subtitle download lists.
+- Keep every returned alternative. Language preferences affect order, not inclusion. Stable ties preserve source order.
+- Two variants may have the same provider name but distinct quality/URL. Do not deduplicate by provider name.
+- Use each exact returned URL. Do not replace all results with the legacy automatically selected master or unpack/rebuild playback tokens.
+- Upstream headers/cookies/referers are handled by Cinepro. Niho does not need custom per-source headers.
+- HLS variants, audio/subtitle groups, keys, initialization resources, and segments are proxied. The player must discover actual tracks from HLS.
+- A failed provider-specific URL never silently selects another provider; Niho handles recovery/fallback.
+
+Legacy routes remain unchanged:
+/streams/movie/:tmdbId/master.m3u8
+/streams/tv/:tmdbId/:season/:episode/master.m3u8
+
+Budgets and lifecycle
+- Discovery has an eight-second server budget (about 8.1 seconds observed including overhead), below Niho's ten-second timeout.
+- Up to sixteen provider lookups start concurrently per request, each bounded by the remaining overall budget and its own eight-second upper bound. Two discovery requests and at most thirty-two still-running provider invocations are admitted per process.
+- No source cache is added by /sources; each request resolves fresh data and ranks it independently.
+- Playback tokens last at most two hours, capped by recognized upstream expiration timestamps. Unknown signed upstream URLs may expire sooner.
+- Restarting Cinepro invalidates issued tokens. Fresh discovery is required after restart. Do not persist source URLs indefinitely or assume an old URL will remain playable.
+- Playback 410 means rediscover; 502 means this source is unavailable. Avoid infinite retry loops. Existing bounded recovery and alternative switching should remain.
+- Discovery returns 200 {"sources":[]} for no results, 502 for metadata infrastructure failure, and 503 when busy. Keep legacy fallback for these cases.
+
+Actual backend verification
+- Cinepro was restarted and is running on this computer, with a healthy /v1/health endpoint.
+- Modern Family is TMDB 1421. S1E1 returned two HuraWatch Server 2 variants, quality HLS and 1080, through /sources.
+- Both independently served valid master/media playlists and actual video-segment bytes. The 1080 segment also returned HTTP 206 for a range request.
+- This proves media delivery from ONE provider with TWO variants, not two distinct providers.
+- No selectable audio/subtitle renditions were declared in the inspected playlists. Do not fabricate language options to satisfy the requested preferences.
+- Switching/playing inside Niho's actual browser or Android app has NOT yet been verified.
+- Earlier live tests for movie 550 and TV 1396/S1E1 returned no sources; availability is variable. Modern Family is the useful test case.
+- The initial two-second backend provider timeout was too short and has been fixed. Backend build and all 56 tests passed after that fix.
+- Earlier focused Niho checks passed 32 tests across the four files below, before any configuration change.
+
+Network issue observed
+TMDB connections intermittently reset on this computer. Cinepro's running watcher was restarted with NODE_OPTIONS=--dns-result-order=ipv4first. This improved connectivity but did not eliminate every transient upstream failure.
+Do not restart the backend unnecessarily. If it needs restarting, coordinate with the user or the Cinepro workspace; avoid starting a second listener on port 3000. The reproducing PowerShell startup is:
+$env:NODE_OPTIONS = '--dns-result-order=ipv4first'
+npm run dev
+
+Implementation and verification steps for Niho Codex
+1. Inspect the current environment precedence and existing integration. Apply the three exact local values above if missing/incorrect. Preserve other entries and user edits.
+2. Confirm src/providers/cinepro.ts sends the existing query contract and accepts Cinepro's response. Make only necessary compatibility fixes if any mismatch is found.
+3. Inspect query caching so an already-cached legacy single source does not mask newly enabled discovery. Prefer a normal application/dev-server restart or targeted refresh, not clearing unrelated user preferences or downloads.
+4. Restart the existing Niho Vite dev server after environment changes, preserving its private/local host settings. First identify its process; do not kill unrelated Node/Cinepro processes or start a duplicate server.
+5. Run the focused tests and typecheck/build:
+   npm test -- src/providers/cinepro.test.ts src/providers/languages.test.ts src/ui/player/VideoPlayer.test.tsx src/ui/player/recovery.test.tsx
+   npm run typecheck
+   npm run build
+6. Use Modern Family S1E1 to verify a real /sources request, provider/variant labels, playback, manual switching, position preservation, bounded failure recovery, and real audio/subtitle track menus. If upstream results differ or fail, report actual results without fabricating alternatives.
+7. For Android, Vite variables are bundled at build time. If the user wants the installed APK updated, build/sync/package using the repository's existing npm run android:apk workflow and report the generated APK path. Do not claim an already-installed APK changed merely because .env changed. Do not publish an app or deploy a site.
+8. Report the exact files changed, effective endpoint, test/build results, whether browser/Android playback and switching actually worked, and any remaining device-install or network steps.
+
+Useful files
+Niho:
+- src/providers/cinepro.ts
+- src/providers/types.ts
+- src/providers/languages.ts
+- src/catalog/queries.ts
+- src/ui/player/VideoPlayer.tsx
+- src/state/playback.ts
+- capacitor.config.ts
+- android/app/src/main/AndroidManifest.xml
+
+Cinepro references:
+- docs/SOURCES.md (full contract, limitations, live follow-up)
+- src/sourcesRoutes.ts
+- src/sourcePlayback.ts
+- src/providerFetch.ts
+
+Do not promise multiple distinct providers for every title. The immediate goal is to enable the existing discovery feature against the user's private computer server and verify the real available variants in Niho.

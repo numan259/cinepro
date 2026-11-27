@@ -174,6 +174,15 @@ behavior depends on the framework/provider version in use.
 
 ## API and browser playback
 
+For Niho's provider picker, `GET /sources` returns independent HLS/MP4 playback
+URLs from all applicable enabled providers within an eight-second budget. See
+[source discovery and manual selection](docs/SOURCES.md) for requests, CORS,
+expiration, verification results, and frontend configuration.
+
+Source and browser playback routes support optional audio/subtitle language
+preferences. See [language metadata and ranking](docs/LANGUAGES.md) for query
+parameters, response fields, provider coverage, and cache behavior.
+
 The framework API includes:
 
 ```text
@@ -226,6 +235,42 @@ npm run clean     # Remove dist/
 Providers are discovered from `src/providers/` at startup. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for provider conventions and testing
 guidance.
+
+### HuraWatch Server 2
+
+`HuraWatch Server 2 (Unitcod)` (`hurawatch-server2`) connects to the Unitcod
+resolver used by HuraWatch's Server 2 player. It supports movie and TV HLS/MP4
+sources and preserves the resolver's signed stream URLs behind CinePro's proxy.
+It does not embed the HuraWatch webpage or reproduce all of that player's
+fallback services. Availability still depends on the upstream resolver.
+
+The provider is enabled as a fallback after restarting CinePro; Niho needs no
+APK update. Look for `HuraWatch Server 2 (Unitcod)` in the provider logs. Source
+lookups time out after 12 seconds and reject mismatched title/episode responses.
+The stream route accepts both direct media playlists and master playlists, and
+checks that a segment loads before selecting a source.
+Run the isolated provider and playlist checks with
+`node --import tsx --test tests/hurawatch.test.ts tests/streamRoutes.test.ts`.
+
+### Provider priority
+
+The original providers run first, concurrently. HuraWatch Server 2 and any newly
+added provider run only if the original group returns no reachable sources.
+New provider IDs automatically belong to the fallback group; no extra setting
+is required. Providers within the fallback group run concurrently. Disabled
+providers and providers that do not support the requested media type are skipped.
+
+`src/providerPriority.ts` records the original IDs in `PRIMARY_PROVIDER_IDS`.
+Keep that list fixed when adding providers; only change it when deliberately
+promoting a provider to the first group. Lookups have a 15-second deadline per
+provider, plus a bounded source reachability check, so a stalled provider cannot
+prevent the fallback stage. Cached successful responses use the normal cache
+instead of repeating discovery. This policy concerns source discovery, not
+automatic switching after a video has begun playing.
+
+Logs starting with `[ProviderPriority]` show when fallbacks start or are skipped.
+Run the ordering tests with
+`node --import tsx --test tests/providerPriority.test.ts`.
 
 ## Troubleshooting
 

@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -81,7 +82,7 @@ export class CineSuProvider extends BaseProvider {
      */
     private async testUrl(url: string): Promise<boolean> {
         try {
-            const res = await fetch(url, {
+            const res = await providerFetch(url, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });
@@ -123,7 +124,7 @@ export class CineSuProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const res = await fetch(this.BASE_URL, {
+            const res = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

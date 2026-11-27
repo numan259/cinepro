@@ -1,3 +1,5 @@
+import { providerFetch } from '../../providerFetch.js';
+import { manifestLanguageMetadata } from '../../languages.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -71,7 +73,7 @@ export class VixSrcProvider extends BaseProvider {
 
             const playlistContent = await this.fetchPlaylist(
                 masterUrl,
-                pageUrl,
+                new URL(sublink.src, this.BASE_URL).href,
                 media
             );
             if (!playlistContent) {
@@ -81,7 +83,7 @@ export class VixSrcProvider extends BaseProvider {
             return this.parsePlaylist(
                 playlistContent,
                 masterUrl,
-                pageUrl,
+                new URL(sublink.src, this.BASE_URL).href,
                 media
             );
         } catch (error) {
@@ -110,7 +112,7 @@ export class VixSrcProvider extends BaseProvider {
      */
     private async fetchApi(url: string): Promise<VixSrcApiResponse | null> {
         try {
-            const response = await fetch(url, {
+            const response = await providerFetch(url, {
                 headers: this.HEADERS
             });
 
@@ -126,9 +128,12 @@ export class VixSrcProvider extends BaseProvider {
 
     private async fetchPage(suburl: string): Promise<string | null> {
         try {
-            const response = await fetch(this.BASE_URL + suburl, {
-                headers: this.HEADERS
-            });
+            const response = await providerFetch(
+                new URL(suburl, this.BASE_URL).href,
+                {
+                    headers: this.HEADERS
+                }
+            );
 
             if (response.status !== 200) {
                 return null;
@@ -178,8 +183,10 @@ export class VixSrcProvider extends BaseProvider {
         playlist: string;
     }): string {
         const { token, expires, playlist } = tokenData;
-        const separator = playlist.includes('?') ? '&' : '?';
-        return `${playlist}${separator}token=${token}&expires=${expires}&h=1`;
+        const url = new URL(playlist);
+        url.searchParams.set('token', token);
+        url.searchParams.set('expires', expires);
+        return url.href;
     }
 
     /**
@@ -191,7 +198,7 @@ export class VixSrcProvider extends BaseProvider {
         media: ProviderMediaObject
     ): Promise<string | null> {
         try {
-            const response = await fetch(url, {
+            const response = await providerFetch(url, {
                 headers: {
                     ...this.HEADERS,
                     Referer: referer
@@ -237,15 +244,8 @@ export class VixSrcProvider extends BaseProvider {
                 }),
                 type: 'hls',
                 quality: `${bestVariant.resolution}p`,
-                audioTracks:
-                    audioTracks.length > 0
-                        ? audioTracks
-                        : [
-                              {
-                                  language: 'en',
-                                  label: 'English'
-                              }
-                          ],
+                ...manifestLanguageMetadata(content),
+                audioTracks,
                 provider: {
                     id: this.id,
                     name: this.name
@@ -373,7 +373,7 @@ export class VixSrcProvider extends BaseProvider {
      */
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

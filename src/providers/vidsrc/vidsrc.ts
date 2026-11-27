@@ -1,258 +1,219 @@
-import { BaseProvider } from '@omss/framework';
-import type {
-    ProviderCapabilities,
-    ProviderMediaObject,
-    ProviderResult,
-    Source,
-    Subtitle
+import {
+    BaseProvider,
+    type ProviderCapabilities,
+    type ProviderMediaObject,
+    type ProviderResult
 } from '@omss/framework';
+import { providerFetch } from '../../providerFetch.js';
+import { httpUrl } from '../../sourcePlayback.js';
+import { decodeStreams } from './decrypt.js';
+
+export function playerConfig(
+    html: string,
+    name: 'CFG' | 'CONFIG'
+): Record<string, any> {
+    const value = html.match(
+        new RegExp('window\\.' + name + '\\s*=\\s*(\\{[^\\n]+\\});')
+    )?.[1];
+    if (!value) throw new Error('Player configuration unavailable');
+    return JSON.parse(value);
+}
+export function streamToken(text: string): string {
+    let value: unknown = text.trim();
+    try {
+        const parsed = JSON.parse(String(value));
+        value =
+            typeof parsed === 'string'
+                ? parsed
+                : (parsed.token ??
+                  parsed.data ??
+                  parsed.string ??
+                  parsed.result);
+    } catch {
+        /* Plain-text token. */
+    }
+    if (
+        typeof value !== 'string' ||
+        !value ||
+        value.length > 2048 ||
+        /[\s<>]/.test(value)
+    )
+        throw new Error('Invalid stream token');
+    return value;
+}
 
 export class VidSrcProvider extends BaseProvider {
-    readonly id = 'vidsrc';
-    readonly name = 'VidSrc';
+    readonly id: string = 'vidsrc';
+    readonly name: string = 'VidSrc';
     readonly enabled = true;
-    readonly BASE_URL = 'https://vsembed.ru/';
-    readonly HEADERS = {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150 Safari/537.36',
-        Referer: this.BASE_URL
-    };
-
+    readonly BASE_URL: string = 'https://vsembed.ru/';
+    get HEADERS() {
+        return {
+            Referer: this.BASE_URL,
+            Origin: new URL(this.BASE_URL).origin
+        };
+    }
     readonly capabilities: ProviderCapabilities = {
         supportedContentTypes: ['movies', 'tv']
     };
-
-    /**
-     * Fetch movie sources
-     */
-    async getMovieSources(media: ProviderMediaObject): Promise<ProviderResult> {
+    async getMovieSources(media: ProviderMediaObject) {
+        return this.getSources(media);
+    }
+    async getTVSources(media: ProviderMediaObject) {
         return this.getSources(media);
     }
 
-    /**
-     * Fetch TV episode sources
-     */
-    async getTVSources(media: ProviderMediaObject): Promise<ProviderResult> {
-        return this.getSources(media);
+    protected async playerSession(
+        media: ProviderMediaObject,
+        request: (
+            url: string,
+            headers?: { Origin: string; Referer: string }
+        ) => Promise<Response>
+    ) {
+        const entry = new URL('vs_src.php', this.BASE_URL);
+        entry.searchParams.set('type', media.type);
+        entry.searchParams.set('id', String(media.tmdbId));
+        if (media.type === 'tv') {
+            entry.searchParams.set('season', String(media.s));
+            entry.searchParams.set('episode', String(media.e));
+        }
+        const landing = httpUrl(
+            ((await (await request(entry.href)).json()) as { src: string }).src
+        ).href;
+        const cfg = playerConfig(await (await request(landing)).text(), 'CFG');
+        const player = new URL(cfg.playerUrl, landing);
+        const config = playerConfig(
+            await (
+                await request(player.href, {
+                    ...this.HEADERS,
+                    Referer: landing
+                })
+            ).text(),
+            'CONFIG'
+        );
+        return { player, config };
     }
 
-    /**
-     * Main scraping logic
-     */
     private async getSources(
         media: ProviderMediaObject
     ): Promise<ProviderResult> {
-        try {
-            const pageUrl = this.buildPageUrl(media);
-
-            const html = await this.fetchPage(pageUrl, media);
-            if (!html) {
-                return this.emptyResult('Failed to fetch page', media);
-            }
-
-            const secondUrl = this.extractSecondUrl(html);
-            if (!secondUrl) {
-                return this.emptyResult('Invalid or expired token', media);
-            }
-
-            const secondHtml = await this.fetchPage(secondUrl.url, media);
-            if (!secondHtml) {
-                return this.emptyResult('Failed to fetch stream page', media);
-            }
-
-            const thirdUrl = this.extractThirdUrl(secondHtml, secondUrl.url);
-            if (!thirdUrl) {
-                return this.emptyResult('Failed to extract stream URL', media);
-            }
-
-            const thirdHtml = await this.fetchPage(thirdUrl.url, media);
-            if (!thirdHtml) {
-                return this.emptyResult(
-                    'Failed to fetch final stream page',
-                    media
+        const signal = AbortSignal.timeout(7000);
+        const request = async (url: string, headers = this.HEADERS) => {
+            const response = await providerFetch(httpUrl(url), {
+                headers,
+                signal
+            });
+            if (!response.ok)
+                throw new Error(
+                    `Player request returned HTTP ${response.status}`
                 );
-            }
-
-            const m3u8Urls = this.extractM3u8Urls(thirdHtml);
-            if (!m3u8Urls || m3u8Urls.length === 0) {
-                return this.emptyResult('Failed to extract m3u8 URLs', media);
-            }
-
-            const sources: Source[] = m3u8Urls.map((url) => ({
-                url: this.createProxyUrl(url, {
-                    ...this.HEADERS,
-                    Referer: 'https://cloudnestra.com/',
-                    Origin: 'https://cloudnestra.com'
-                }),
-                type: 'hls',
-                quality: 'Auto',
-                audioTracks: [
-                    {
-                        label: 'English',
-                        language: 'eng'
-                    }
-                ],
-                provider: {
-                    id: this.id,
-                    name: this.name
-                }
-            }));
-
-            return {
-                sources,
-                subtitles: [],
-                diagnostics: []
-            };
-        } catch (error) {
-            return this.emptyResult(
-                error instanceof Error
-                    ? error.message
-                    : 'Unknown provider error',
-                media
-            );
-        }
-    }
-
-    /**
-     * Build page URL based on media type
-     */
-    private buildPageUrl(media: ProviderMediaObject): string {
-        if (media.type === 'movie') {
-            return `${this.BASE_URL}/embed/movie?tmdb=${media.tmdbId}`;
-        } else {
-            return `${this.BASE_URL}/embed/tv?tmdb=${media.tmdbId}&season=${media.s}&episode=${media.e}`;
-        }
-    }
-
-    /**
-     * Fetch page HTML
-     */
-    private async fetchPage(
-        url: string,
-        media: ProviderMediaObject
-    ): Promise<string | null> {
-        try {
-            if (url.startsWith('//')) {
-                url = 'https:' + url;
-            }
-
-            const response = await fetch(url, {
-                headers: this.HEADERS
-            });
-
-            if (response.status !== 200) {
-                return null;
-            }
-
-            return await response.text();
-        } catch {
-            return null;
-        }
-    }
-
-    /**
-     * Extract token, expires, and playlist URL from HTML
-     */
-    private extractSecondUrl(html: string): { url: string } | null {
-        const src = html.match(
-            /<iframe[^>]*\s+src=["']([^"']+)["'][^>]*>/i
-        )?.[1];
-
-        if (!src) {
-            return null;
-        }
-
-        return { url: src };
-    }
-
-    /**
-     * Extract third URL from inline JS (loadIframe)
-     * and resolve it against the second URL domain
-     */
-    private extractThirdUrl(
-        html: string,
-        secondUrl: string
-    ): { url: string } | null {
-        const relSrc = html.match(/src:\s*['"]([^'"]+)['"]/i)?.[1];
-        if (!relSrc) {
-            return null;
-        }
-
-        if (secondUrl.startsWith('//')) {
-            secondUrl = 'https:' + secondUrl;
-        }
-
-        let url: string;
-        try {
-            url = new URL(relSrc, secondUrl).href;
-        } catch {
-            return null;
-        }
-
-        return { url };
-    }
-
-    private extractM3u8Urls(thirdHtml: string): string[] | null {
-        const fileField = thirdHtml.match(/file\s*:\s*["']([^"']+)["']/i)?.[1];
-        if (!fileField) return null;
-
-        const playerDomains = new Map<string, string>();
-        playerDomains.set('{v1}', 'neonhorizonworkshops.com');
-        playerDomains.set('{v2}', 'wanderlynest.com');
-        playerDomains.set('{v3}', 'orchidpixelgardens.com');
-        playerDomains.set('{v4}', 'cloudnestra.com');
-
-        const rawUrls = fileField.split(/\s+or\s+/i);
-
-        const m3u8Urls = rawUrls.map((template) => {
-            let url = template;
-            for (const [placeholder, domain] of playerDomains.entries()) {
-                url = url.replace(placeholder, domain);
-            }
-            if (url.includes('{') || url.includes('}')) {
-                return null;
-            }
-            return url;
-        });
-
-        const filteredM3u8Urls = m3u8Urls.filter(
-            (url): url is string => url !== null
-        );
-
-        return filteredM3u8Urls.length > 0 ? filteredM3u8Urls : null;
-    }
-
-    /**
-     * Return empty result with diagnostic
-     */
-    private emptyResult(
-        message: string,
-        media: ProviderMediaObject
-    ): ProviderResult {
-        return {
-            sources: [],
-            subtitles: [],
-            diagnostics: [
-                {
-                    code: 'PROVIDER_ERROR',
-                    message: `${this.name}: ${message}. Note that VidSrc blocks all kinds of VPN IPs, so if you are using one, try disabling it and see if that helps.`,
-                    field: '',
-                    severity: 'error'
-                }
-            ]
+            return response;
         };
-    }
-
-    /**
-     * Health check
-     */
-    async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
-                method: 'HEAD',
-                headers: this.HEADERS
-            });
-            return response.status === 200;
+            const { player, config } = await this.playerSession(media, request);
+            if (!config.apiToken || config.gate || config.rateLimited)
+                throw new Error('Player did not grant a stream session');
+            const headers = {
+                Origin: player.origin,
+                Referer: player.origin + '/'
+            };
+            const meta = (await (
+                await request(new URL(config.metaApi, player).href, headers)
+            ).json()) as any;
+            const streamApi =
+                media.type === 'tv' && config.streamBase
+                    ? `${config.streamBase}&season=${media.s}&episode=${media.e}&stream_urls`
+                    : config.api;
+            if (typeof streamApi !== 'string')
+                throw new Error('Stream API unavailable');
+            const api = new URL(streamApi, player);
+            if (typeof meta.data?.stream_urls_api_host === 'string')
+                api.host = meta.data.stream_urls_api_host;
+            api.searchParams.set('api_token', config.apiToken);
+            const result = (await (
+                await request(api.href, headers)
+            ).json()) as any;
+            const envelope = result.vs ?? result.vp ?? result.va;
+            if (
+                typeof result.data?.stream_urls !== 'string' ||
+                !envelope?.wasm_url
+            )
+                throw new Error('No stream data returned');
+            const wasmResponse = await request(
+                new URL(envelope.wasm_url, api).href,
+                headers
+            );
+            const chunks: Uint8Array[] = [];
+            let length = 0;
+            for await (const chunk of wasmResponse.body!) {
+                length += chunk.length;
+                if (length > 128_000) throw new Error('Oversized decoder');
+                chunks.push(chunk);
+            }
+            const urls = await decodeStreams(
+                Buffer.concat(chunks),
+                result.data.stream_urls
+            );
+            const tokens = new Map<string, Promise<string>>();
+            const sources = (
+                await Promise.allSettled(
+                    urls.map(async (raw) => {
+                        const url = httpUrl(raw);
+                        if (!tokens.has(url.origin)) {
+                            const endpoint = new URL('/generate.php', url);
+                            endpoint.searchParams.set(
+                                'api_token',
+                                config.apiToken
+                            );
+                            tokens.set(
+                                url.origin,
+                                request(endpoint.href, headers)
+                                    .then((r) => r.text())
+                                    .then(streamToken)
+                            );
+                        }
+                        url.searchParams.set(
+                            'token',
+                            await tokens.get(url.origin)!
+                        );
+                        return {
+                            url: this.createProxyUrl(url.href, headers),
+                            type: 'hls' as const,
+                            inheritToken: true,
+                            quality: 'Auto',
+                            audioTracks: [],
+                            provider: { id: this.id, name: this.name }
+                        };
+                    })
+                )
+            ).flatMap((value) =>
+                value.status === 'fulfilled' ? [value.value] : []
+            );
+            if (!sources.length) throw new Error('No playable stream returned');
+            return { sources, subtitles: [], diagnostics: [] };
+        } catch (error) {
+            return {
+                sources: [],
+                subtitles: [],
+                diagnostics: [
+                    {
+                        code: 'PROVIDER_ERROR',
+                        message: `${this.name}: ${error instanceof Error ? error.message : 'Stream resolution failed'}`,
+                        field: '',
+                        severity: 'warning'
+                    }
+                ]
+            };
+        }
+    }
+    async healthCheck() {
+        try {
+            return (
+                await providerFetch(this.BASE_URL, {
+                    method: 'HEAD',
+                    signal: AbortSignal.timeout(5000)
+                })
+            ).ok;
         } catch {
             return false;
         }

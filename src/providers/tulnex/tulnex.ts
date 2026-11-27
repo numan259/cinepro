@@ -1,3 +1,4 @@
+import { providerFetch } from '../../providerFetch.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -117,7 +118,7 @@ export class TulnexProvider extends BaseProvider {
                   media.s +
                   '/' +
                   media.e;
-        const req = await fetch(url, {
+        const req = await providerFetch(url, {
             headers: { ...this.HEADERS, Accept: 'application/json, */*' }
         });
         if (!req.ok) {
@@ -151,7 +152,7 @@ export class TulnexProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

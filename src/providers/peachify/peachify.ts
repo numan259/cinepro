@@ -1,3 +1,5 @@
+import { providerFetch } from '../../providerFetch.js';
+import { languageMetadata, normalizeLanguage } from '../../languages.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -118,7 +120,7 @@ export class PeachifyProvider extends BaseProvider {
         const apiUrl = this.buildApiUrl(serverBase, media);
         const serverName = new URL(serverBase).hostname;
 
-        const response = await fetch(apiUrl, { headers: this.HEADERS });
+        const response = await providerFetch(apiUrl, { headers: this.HEADERS });
 
         if (!response.ok) return null;
 
@@ -150,10 +152,15 @@ export class PeachifyProvider extends BaseProvider {
             url: this.createProxyUrl(s.url, s.headers ?? this.HEADERS),
             type: s.type,
             quality: s.quality?.toString() ?? 'Auto',
+            ...languageMetadata({
+                audio: s.languageMetadata.audioLanguages,
+                subtitles: parsedSubs.map((sub) => sub.lang ?? sub.label)
+            }),
+            audioType: s.languageMetadata.audioType,
             audioTracks: [
                 {
                     label: s.dub,
-                    language: s.dub.toLowerCase().substring(0, 2)
+                    language: normalizeLanguage(s.dub)
                 }
             ],
             provider: {
@@ -236,6 +243,14 @@ export class PeachifyProvider extends BaseProvider {
             'title'
         ]);
         const dub = this.normalizeDubLabel(rawDub);
+        const explicitAudio = this.pickString(raw, [
+            'dub',
+            'audio',
+            'audioName',
+            'audioLang',
+            'language',
+            'lang'
+        ]);
 
         const quality = this.pickNumber(raw, [
             'quality',
@@ -258,6 +273,10 @@ export class PeachifyProvider extends BaseProvider {
         return {
             url,
             dub,
+            languageMetadata: languageMetadata({
+                audio: explicitAudio ? [explicitAudio] : [],
+                labels: explicitAudio ? [explicitAudio] : []
+            }),
             type,
             quality,
             sizeBytes,
@@ -377,7 +396,7 @@ export class PeachifyProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const res = await fetch(this.BASE_URL, {
+            const res = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

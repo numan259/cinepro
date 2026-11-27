@@ -5,6 +5,11 @@ import path from 'node:path';
 import { knownThirdPartyProxies } from './thirdPartyProxies.js';
 import { streamPatterns } from './streamPatterns.js';
 import { registerStreamRoutes } from './streamRoutes.js';
+import { registerLanguageRoutes } from './languageRoutes.js';
+import { createMediaLoader, registerSourcesRoutes } from './sourcesRoutes.js';
+import { corsOrigins } from './cors.js';
+import { configureProviderPriority } from './providerPriority.js';
+import { loadSubtitleFallback } from './subtitleFallback.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,10 +51,20 @@ async function main() {
         },
 
         cors: {
-            origin: process.env.CORS_ORIGIN ?? '*',
-            methods: ['GET', 'OPTIONS'],
-            allowedHeaders: ['Content-Type', 'Authorization'],
-            exposedHeaders: ['Content-Range', 'Accept-Ranges', 'ETag'],
+            origin: corsOrigins(process.env.CORS_ORIGIN),
+            methods: ['GET', 'HEAD', 'OPTIONS'],
+            allowedHeaders: [
+                'Content-Type',
+                'Authorization',
+                'Range',
+                'If-Range'
+            ],
+            exposedHeaders: [
+                'Content-Length',
+                'Content-Range',
+                'Accept-Ranges',
+                'ETag'
+            ],
             preflightContinue: false,
             optionsSuccessStatus: 204
         },
@@ -79,6 +94,16 @@ async function main() {
     // Register providers
     const registry = server.getRegistry();
     await registry.discoverProviders(path.join(__dirname, './providers/'));
+    registerSourcesRoutes(server.getInstance(), {
+        providers: registry.getProviders(),
+        loadMedia: createMediaLoader(process.env.TMDB_API_KEY!),
+        loadSubtitles: loadSubtitleFallback,
+        publicUrl:
+            process.env.PUBLIC_URL ??
+            `http://localhost:${process.env.PORT ?? 3000}`
+    });
+    configureProviderPriority(registry);
+    registerLanguageRoutes(server.getInstance());
     registerStreamRoutes(server.getInstance());
 
     await server.start();

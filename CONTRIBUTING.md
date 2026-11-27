@@ -47,6 +47,13 @@ provider should:
 - Document any new environment variables.
 - Respect the provider's terms, access controls, and applicable law.
 
+New providers default to the fallback stage, including HuraWatch Server 2.
+Do not add their IDs to `PRIMARY_PROVIDER_IDS` in `src/providerPriority.ts`
+unless explicitly promoting them to the original primary group. Primary
+providers are tried first; fallback providers run only when that group has no
+reachable sources. Restart the server after adding a provider so discovery
+and the priority coordinator include it.
+
 Keep changes focused. Do not include unrelated formatting or generated
 artifacts.
 

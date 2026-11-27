@@ -1,3 +1,5 @@
+import { providerFetch } from '../../providerFetch.js';
+import { languageMetadata } from '../../languages.js';
 import { BaseProvider } from '@omss/framework';
 import type {
     ProviderCapabilities,
@@ -6,7 +8,7 @@ import type {
     Source,
     Subtitle
 } from '@omss/framework';
-import { encryptItemId } from './encrypt.js';
+import { decodeStreamUrl } from './decrypt.js';
 import { VidrockStreams, VidrockCDN } from './vidrock.types.js';
 
 const PROXY_PREFIX = 'https://proxy.vidrock.store/';
@@ -52,8 +54,15 @@ export class VidRockProvider extends BaseProvider {
             const resp = data as VidrockStreams;
             const sources: Source[] = [];
 
-            for (const [_, stream] of Object.entries(resp)) {
-                if (!stream?.url) continue;
+            for (const entry of Object.values(resp)) {
+                if (typeof entry?.url !== 'string') continue;
+                let stream: typeof entry;
+                try {
+                    stream = { ...entry, url: decodeStreamUrl(entry.url) };
+                } catch {
+                    continue;
+                }
+                if (!stream.url) continue;
 
                 let finalUrl: string;
 
@@ -83,6 +92,10 @@ export class VidRockProvider extends BaseProvider {
                             }),
                             type: obj.url.includes('.mp4') ? 'mp4' : 'hls',
                             quality: obj.resolution + 'p',
+                            ...languageMetadata({
+                                audio: stream.language ? [stream.language] : [],
+                                labels: stream.language ? [stream.language] : []
+                            }),
                             audioTracks: [
                                 {
                                     language:
@@ -111,8 +124,12 @@ export class VidRockProvider extends BaseProvider {
 
                 sources.push({
                     url: finalUrl,
-                    quality: '1080',
-                    type: 'hls',
+                    quality: 'Auto',
+                    type: stream.type === 'mp4' ? 'mp4' : 'hls',
+                    ...languageMetadata({
+                        audio: stream.language ? [stream.language] : [],
+                        labels: stream.language ? [stream.language] : []
+                    }),
                     audioTracks: [
                         {
                             language:
@@ -153,7 +170,7 @@ export class VidRockProvider extends BaseProvider {
                 subUrl = `${this.SUB_BASE_URL}/v2/movie/${media.tmdbId}`;
             }
 
-            const response = await fetch(subUrl, {
+            const response = await providerFetch(subUrl, {
                 headers: {
                     ...this.HEADERS,
                     Referer: this.BASE_URL
@@ -183,20 +200,16 @@ export class VidRockProvider extends BaseProvider {
     }
 
     private async buildUrl(media: ProviderMediaObject): Promise<string> {
-        let itemId: string;
-        if (media.type === 'tv') {
-            itemId = `${media.tmdbId}_${media.s}_${media.e}`;
-        } else {
-            itemId = `${media.tmdbId}`;
-        }
-
-        const encrypted = await encryptItemId(itemId);
-        return `${this.BASE_URL}api/${media.type}/${encrypted}`;
+        const path =
+            media.type === 'tv'
+                ? `tv/${media.tmdbId}/${media.s}/${media.e}`
+                : `movie/${media.tmdbId}`;
+        return `${this.BASE_URL}api/${path}`;
     }
 
     private async fetchPage(url: string): Promise<any | null> {
         try {
-            const response = await fetch(url, {
+            const response = await providerFetch(url, {
                 headers: { ...this.HEADERS, Referer: this.BASE_URL },
                 referrer: this.BASE_URL
             });
@@ -232,7 +245,7 @@ export class VidRockProvider extends BaseProvider {
 
     async healthCheck(): Promise<boolean> {
         try {
-            const response = await fetch(this.BASE_URL, {
+            const response = await providerFetch(this.BASE_URL, {
                 method: 'HEAD',
                 headers: this.HEADERS
             });

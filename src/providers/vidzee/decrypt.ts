@@ -1,3 +1,29 @@
+/** RC4-drop2048 response envelope used by the public streams-BHpSC3gU player. */
+export function decodeStreamResponse(value: string): unknown {
+    if (!value || value.length > 2_000_000)
+        throw new Error('Invalid VidZee envelope');
+    const key = Buffer.from(
+        'e4f9b27d8c1a6ef5037db98ac54e21f0b9d6c3a781fe42ad65c0e9b73f148a2d',
+        'hex'
+    );
+    const bytes = Buffer.from(value, 'base64');
+    const state = Array.from({ length: 256 }, (_, index) => index);
+    let j = 0;
+    for (let i = 0; i < 256; i++) {
+        j = (j + state[i] + key[i % key.length]) & 255;
+        [state[i], state[j]] = [state[j], state[i]];
+    }
+    let i = 0;
+    j = 0;
+    for (let n = 0; n < 2048 + bytes.length; n++) {
+        i = (i + 1) & 255;
+        j = (j + state[i]) & 255;
+        [state[i], state[j]] = [state[j], state[i]];
+        if (n >= 2048) bytes[n - 2048] ^= state[(state[i] + state[j]) & 255];
+    }
+    return JSON.parse(bytes.toString('utf8'));
+}
+
 export async function decrypt(
     encryptedData: string,
     decryptionKey: string
